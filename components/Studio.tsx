@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { DEF, FORMATS, Op, S, buildArgs, safeName, sec, validate } from '@/lib/build';
+import { DEF, FILTER_RESET, FORMATS, Op, S, buildArgs, safeName, sec, validate } from '@/lib/build';
 import { Info, cancel, capabilities, probe, run } from '@/lib/ffmpeg';
 
 const OPS: [Op, string][] = [['convert', 'Convert'], ['compress', 'Compress'], ['resize', 'Resize'], ['trim', 'Trim'], ['custom', 'Custom args']];
@@ -9,11 +9,11 @@ const size = (n: number) => (n > 1e9 ? (n / 1e9).toFixed(2) + ' GB' : n > 1e6 ? 
 const clock = (s: number) => (isFinite(s) ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` : '-');
 const extOf = (n: string) => (n.split('.').pop() || 'bin').replace(/[^a-z0-9]/gi, '').slice(0, 8) || 'bin';
 const inp = 'w-full rounded-md border border-line bg-ink px-2 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-amber';
-const btn = 'rounded-md bg-amber px-4 py-1.5 text-sm font-semibold text-ink hover:brightness-110 disabled:opacity-40';
+const btn = 'rounded-md bg-amber px-4 py-1.5 text-sm font-semibold text-[#15171c] hover:brightness-110 disabled:opacity-40';
 const ghost = 'rounded-md border border-line px-3 py-1.5 text-sm hover:bg-ink';
 const box = 'rounded-lg border border-line bg-panel p-4';
 const L = ({ t, children }: { t: string; children: React.ReactNode }) => (
-  <label className="block text-xs text-fog">{t}<div className="mt-1 text-zinc-100">{children}</div></label>
+  <label className="block text-xs text-fog">{t}<div className="mt-1 text-main">{children}</div></label>
 );
 const save = (name: string, text: string) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text])); a.download = name; a.click(); };
 
@@ -21,6 +21,12 @@ type Job = { id: number; file: File; info?: Info; status: 'queued' | 'running' |
 type Hist = { name: string; fmt: string; before: number; after: number; at: number };
 const store = <T,>(k: string, d: T): T => { try { return JSON.parse(localStorage.getItem('ffpng:' + k) || '') as T; } catch { return d; } };
 const persist = (k: string, v: unknown) => { try { localStorage.setItem('ffpng:' + k, JSON.stringify(v)); } catch {} };
+const TOOLS: { g: string; items: [Op, string, string][] }[] = [
+  { g: 'Convert', items: [['convert', 'Convert', 'Any format to any format'], ['audio', 'Extract audio', 'Pull the sound out of a video'], ['thumb', 'Thumbnail', 'Save a single frame as an image'], ['gif', 'GIF maker', 'Turn a clip into an animated GIF']] },
+  { g: 'Video', items: [['compress', 'Compress', 'Smaller files, with presets or a target size'], ['resize', 'Resize', 'Change the width and height'], ['trim', 'Trim', 'Cut out a time range'], ['filters', 'Filters', 'Crop, rotate, color, blur, speed and volume'], ['replace', 'Replace audio', 'Swap in a different soundtrack'], ['meta', 'Metadata', 'Strip or edit tags without re-encoding']] },
+  { g: 'Advanced', items: [['custom', 'Custom args', 'Run your own FFmpeg options, validated for safety']] },
+];
+const fmtsFor = (op: Op, avail: string[]) => avail.filter((k) => (op === 'audio' ? FORMATS[k].kind === 'audio' : op === 'thumb' ? FORMATS[k].kind === 'image' : op === 'gif' ? k === 'gif' : op === 'replace' ? FORMATS[k].kind === 'video' && k !== 'gif' : true));
 const LABEL = { queued: 'Waiting', running: 'Processing', done: 'Done', error: 'Failed', cancelled: 'Cancelled' };
 
 export default function Studio() {
@@ -38,24 +44,42 @@ export default function Studio() {
   const [hist, setHist] = useState<Hist[]>([]);
   const [presets, setPresets] = useState<{ name: string; s: S }[]>([]);
   const [pname, setPname] = useState('');
+  const [aux, setAux] = useState<File | null>(null);
+  const [dark, setDark] = useState(true);
+  const [srcUrl, setSrcUrl] = useState('');
   const t0 = useRef(0);
   const stopped = useRef(false);
   const stopAll = useRef(false);
   const nextId = useRef(1);
   const picker = useRef<HTMLInputElement>(null);
   const u = <K extends keyof S>(k: K, v: S[K]) => setS((x) => ({ ...x, [k]: v }));
-  useEffect(() => { setHist(store('history', [])); setPresets(store('presets', [])); }, []);
+  useEffect(() => { setHist(store('history', [])); setPresets(store('presets', [])); setDark(document.documentElement.classList.contains('dark')); }, []);
 
   const ref = jobs.find((j) => j.info);
   const file = ref?.file ?? null;
   const info = ref?.info ?? null;
+  useEffect(() => {
+    if (!file) { setSrcUrl(''); return; }
+    const url = URL.createObjectURL(file); setSrcUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
   const f = FORMATS[s.fmt];
   const wmBad = wm.on && s.op !== 'custom' && f.kind !== 'audio'
     ? (!wm.file || !wm.file.type.startsWith('image/') ? 'Choose a watermark image.' : !/^\d+$/.test(wm.w) ? 'Watermark width must be a whole number of pixels.' : null) : null;
-  const bad = jobs.length ? validate(s) || wmBad : null;
+  const auxBad = s.op === 'replace' && !aux ? 'Choose the new audio file.' : null;
+  const auxName = aux ? 'aux.' + extOf(aux.name) : undefined;
+  const bad = jobs.length ? validate(s) || wmBad || auxBad : null;
   const wmOpt = wm.on && !wmBad && wm.file ? { name: 'wm.' + extOf(wm.file.name), pos: wm.pos, w: wm.w } : undefined;
-  const args = useMemo(() => (file && info && !bad ? buildArgs(s, 'input.' + extOf(file.name), 'output.' + s.fmt, info.duration, wmOpt) : null), [file, info, s, bad, wm]);
+  const args = useMemo(() => (file && info && !bad ? buildArgs(s, 'input.' + extOf(file.name), 'output.' + s.fmt, info.duration, wmOpt, auxName) : null), [file, info, s, bad, wm, aux]);
   const cmd = args ? 'ffmpeg ' + args.map((a) => (/[\s"']/.test(a) ? JSON.stringify(a) : a)).join(' ') : '';
+
+  function pickTool(op: Op) {
+    const ok = fmtsFor(op, avail);
+    const ext = file ? extOf(file.name).toLowerCase() : '';
+    const fmt = (op === 'meta' || op === 'replace') && ok.includes(ext) ? ext : ok.includes(s.fmt) ? s.fmt : ok[0] ?? s.fmt;
+    setS((x) => ({ ...x, op, fmt, ...(op === 'gif' ? { fps: x.fps || '12', w: x.w || '480' } : x.op === 'gif' ? { fps: '', w: '' } : {}) }));
+  }
+  function toggleTheme() { const d = !dark; setDark(d); document.documentElement.classList.toggle('dark', d); persist('theme', d ? 'dark' : 'light'); }
 
   async function add(fl: FileList | File[] | null) {
     const list = Array.from(fl ?? []);
@@ -80,12 +104,12 @@ export default function Studio() {
     const inName = 'input.' + extOf(job.file.name), outName = 'output.' + s.fmt;
     try {
       const i = job.info ?? (await probe(job.file, inName));
-      const total = s.op === 'trim' ? (s.end ? sec(s.end) : i.duration) - (s.start ? sec(s.start) : 0) : i.duration;
-      const data = await run(job.file, inName, outName, buildArgs(s, inName, outName, i.duration, wmOpt), (t) => {
+      const total = ['trim', 'gif'].includes(s.op) ? (s.end ? sec(s.end) : i.duration) - (s.start ? sec(s.start) : 0) : i.duration;
+      const data = await run(job.file, inName, outName, buildArgs(s, inName, outName, i.duration, wmOpt, auxName), (t) => {
         const el = (performance.now() - t0.current) / 1000;
         const pct = total > 0 ? Math.min(1, t / total) : 0;
         setP({ pct, el, eta: pct > 0.02 ? (el * (1 - pct)) / pct : NaN, sp: el > 0 ? t / el : 0 });
-      }, (l) => setLogs((x) => [...x.slice(-400), l]), wmOpt && wm.file ? { name: wmOpt.name, file: wm.file } : undefined);
+      }, (l) => setLogs((x) => [...x.slice(-400), l]), s.op === 'replace' && aux && auxName ? { name: auxName, file: aux } : wmOpt && wm.file ? { name: wmOpt.name, file: wm.file } : undefined);
       const blob = new Blob([data as unknown as BlobPart]);
       upd(job.id, { status: 'done', info: i, out: { url: URL.createObjectURL(blob), size: blob.size, name: `${safeName(job.file.name.replace(/\.[^.]+$/, ''))}-ffpng.${s.fmt}` } });
       const h = [{ name: job.file.name, fmt: s.fmt, before: job.file.size, after: blob.size, at: Date.now() }, ...store<Hist[]>('history', [])].slice(0, 20);
@@ -126,14 +150,40 @@ export default function Studio() {
   }, []);
 
   const kind = s.fmt === 'gif' ? 'image' : f.kind;
-  const showQ = s.op !== 'custom' && !(s.op === 'trim' && s.copy);
+  const showQ = !['custom', 'meta', 'replace'].includes(s.op) && !(s.op === 'trim' && s.copy);
+  const fmts = fmtsFor(s.op, avail);
+  const tool = TOOLS.flatMap((g) => g.items).find((x) => x[0] === s.op)!;
+  const pv = {
+    filter: `brightness(${1 + s.bright}) contrast(${s.contrast}) saturate(${s.sat}) blur(${s.blur / 2}px)${s.gray ? ' grayscale(1)' : ''}`,
+    transform: `rotate(${s.rot}deg) scaleX(${s.flipH ? -1 : 1}) scaleY(${s.flipV ? -1 : 1})`,
+  };
 
   return (
-    <main className="mx-auto max-w-3xl space-y-4 p-4 pb-16">
-      <header className="pt-4">
-        <h1 className="text-3xl font-bold tracking-tight">ffpng</h1>
-        <p className="text-sm text-fog">Every format. Every conversion. One browser.</p>
+    <div className="mx-auto max-w-6xl p-4 pb-16">
+      <header className="flex items-start justify-between gap-3 pb-4 pt-2">
+        <div>
+          <h1 className="text-3xl font-bold tracking-tight">ffpng</h1>
+          <p className="text-sm text-fog">Every format. Every conversion. One browser.</p>
+        </div>
+        <button className={ghost} onClick={toggleTheme} aria-label="Switch between light and dark theme">{dark ? 'Light mode' : 'Dark mode'}</button>
       </header>
+      <div className="flex flex-col gap-4 md:flex-row">
+        <nav aria-label="Tools" className="flex shrink-0 gap-3 overflow-x-auto pb-1 md:sticky md:top-4 md:block md:w-56 md:space-y-4 md:self-start md:overflow-visible">
+          {TOOLS.map((g) => (
+            <div key={g.g} className="flex gap-1 md:block md:space-y-0.5">
+              <p className="hidden px-3 pb-1 text-xs font-medium text-fog md:block">{g.g}</p>
+              {g.items.map(([k, n, d]) => (
+                <button key={k} title={d} onClick={() => pickTool(k)} aria-current={s.op === k ? 'page' : undefined}
+                  className={'whitespace-nowrap rounded-md px-3 py-2 text-left text-sm md:block md:w-full ' + (s.op === k ? 'bg-panel font-medium text-main shadow-[inset_2px_0_0_rgb(var(--amber))]' : 'text-fog hover:text-main')}>{n}</button>
+              ))}
+            </div>
+          ))}
+        </nav>
+        <main className="min-w-0 flex-1 space-y-4">
+      <div>
+        <h2 className="text-xl font-semibold">{tool[1]}</h2>
+        <p className="text-sm text-fog">{tool[2]}</p>
+      </div>
 
       <div onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); add(e.dataTransfer.files); }}
         className="rounded-lg border border-dashed border-line p-8 text-center">
@@ -154,21 +204,15 @@ export default function Studio() {
               <div key={k}><dt className="text-xs text-fog">{k}</dt><dd className="break-words">{v}</dd></div>
             ))}
           </dl>
-          <ul className="mt-3 space-y-1 font-mono text-xs text-zinc-300">{info.streams.map((l, i) => <li key={i} className="break-words">{l}</li>)}</ul>
+          <ul className="mt-3 space-y-1 font-mono text-xs text-main">{info.streams.map((l, i) => <li key={i} className="break-words">{l}</li>)}</ul>
           {info.meta.length > 0 && <details className="mt-2 text-xs text-fog"><summary className="cursor-pointer">Metadata</summary><pre className="mt-1 whitespace-pre-wrap">{info.meta.join('\n')}</pre></details>}
         </section>
       )}
 
       {info && file && (
         <section className={box + ' space-y-4'}>
-          <div className="flex flex-wrap gap-4">
-            {OPS.map(([k, n]) => (
-              <button key={k} onClick={() => u('op', k)} className={'border-b-2 pb-1 text-sm ' + (s.op === k ? 'border-amber text-white' : 'border-transparent text-fog hover:text-white')}>{n}</button>
-            ))}
-          </div>
-
           <div className="grid gap-3 sm:grid-cols-3">
-            <L t="Output format"><select className={inp} value={s.fmt} onChange={(e) => u('fmt', e.target.value)}>{avail.map((k) => <option key={k}>{k}</option>)}</select></L>
+            <L t="Output format"><select className={inp} value={s.fmt} onChange={(e) => u('fmt', e.target.value)}>{fmts.map((k) => <option key={k}>{k}</option>)}</select></L>
             {showQ && f.kind === 'video' && f.v !== 'gif' && <L t={`Quality (CRF ${s.crf}, lower is better)`}><input type="range" min={0} max={51} value={s.crf} onChange={(e) => u('crf', +e.target.value)} className="w-full accent-amber" /></L>}
             {showQ && f.kind === 'image' && <L t={`Quality ${s.q}`}><input type="range" min={1} max={100} value={s.q} onChange={(e) => u('q', +e.target.value)} className="w-full accent-amber" /></L>}
             {showQ && f.a && !['flac', 'wav'].includes(s.fmt) && <L t="Audio bitrate"><select className={inp} value={s.abr} onChange={(e) => u('abr', +e.target.value)}>{[64, 96, 128, 192, 256, 320].map((b) => <option key={b} value={b}>{b} kbps</option>)}</select></L>}
@@ -188,11 +232,11 @@ export default function Studio() {
             </div>
           )}
 
-          {s.op === 'trim' && (
+          {['trim', 'gif', 'thumb'].includes(s.op) && (
             <div className="grid gap-3 sm:grid-cols-3">
               <L t="Start (seconds or HH:MM:SS)"><input className={inp} value={s.start} onChange={(e) => u('start', e.target.value)} placeholder="0" /></L>
-              <L t="End"><input className={inp} value={s.end} onChange={(e) => u('end', e.target.value)} placeholder="end of file" /></L>
-              <label className="flex items-center gap-2 self-end pb-2 text-sm"><input type="checkbox" checked={s.copy} onChange={(e) => u('copy', e.target.checked)} className="accent-amber" />Copy streams without re-encoding (cuts land on keyframes)</label>
+              {s.op !== 'thumb' && <L t="End"><input className={inp} value={s.end} onChange={(e) => u('end', e.target.value)} placeholder="end of file" /></L>}
+              {s.op === 'trim' && <label className="flex items-center gap-2 self-end pb-2 text-sm"><input type="checkbox" checked={s.copy} onChange={(e) => u('copy', e.target.checked)} className="accent-amber" />Copy streams without re-encoding (cuts land on keyframes)</label>}
             </div>
           )}
 
@@ -202,11 +246,50 @@ export default function Studio() {
             </L>
           )}
 
+          {s.op === 'filters' && (
+            <div className="grid gap-4 md:grid-cols-[1fr_16rem]">
+              <div className="grid gap-3 sm:grid-cols-2">
+                {([['Brightness', 'bright', -1, 1, 0.05], ['Contrast', 'contrast', 0, 2, 0.05], ['Saturation', 'sat', 0, 3, 0.05], ['Gamma', 'gamma', 0.1, 3, 0.05], ['Blur', 'blur', 0, 20, 0.5], ['Speed', 'speed', 0.5, 4, 0.25], ['Volume', 'vol', 0, 3, 0.05]] as const).map(([n, k, min, max, step]) => (
+                  <L key={k} t={`${n}: ${s[k]}`}><input type="range" min={min} max={max} step={step} value={s[k]} onChange={(e) => u(k, +e.target.value)} className="w-full accent-amber" /></L>
+                ))}
+                <L t="Rotate"><select className={inp} value={s.rot} onChange={(e) => u('rot', e.target.value)}>{['0', '90', '180', '270'].map((r) => <option key={r} value={r}>{r} degrees</option>)}</select></L>
+                <div className="flex flex-wrap items-end gap-4 pb-2">
+                  {([['flipH', 'Flip horizontal'], ['flipV', 'Flip vertical'], ['gray', 'Grayscale']] as const).map(([k, n]) => (
+                    <label key={k} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={s[k]} onChange={(e) => u(k, e.target.checked)} className="accent-amber" />{n}</label>
+                  ))}
+                </div>
+                <L t="Crop (width, height, x, y in pixels)">
+                  <div className="grid grid-cols-4 gap-1">{(['cw', 'ch', 'cx', 'cy'] as const).map((k) => <input key={k} className={inp} inputMode="numeric" value={s[k]} placeholder={k[1]} onChange={(e) => u(k, e.target.value)} />)}</div>
+                </L>
+                <L t="Custom filter expression (optional)"><input className={inp + ' font-mono'} value={s.vfx} onChange={(e) => u('vfx', e.target.value)} placeholder="vignette,unsharp" /></L>
+                <div><button className={ghost} onClick={() => setS((x) => ({ ...x, ...FILTER_RESET }))}>Reset filters</button></div>
+              </div>
+              {srcUrl && info?.streams.some((l) => /Video:/.test(l)) && (
+                <div className="self-start overflow-hidden rounded-md bg-black">
+                  {file?.type.startsWith('image/') ? <img src={srcUrl} alt="Filter preview" style={pv} className="max-h-56 w-full object-contain" /> : <video src={srcUrl} muted controls style={pv} className="max-h-56 w-full object-contain" />}
+                  <p className="bg-panel p-2 text-xs text-fog">Approximate preview. The export uses FFmpeg's own filters.</p>
+                </div>
+              )}
+            </div>
+          )}
+
+          {s.op === 'replace' && <L t="New audio file (the video track is kept as is)"><input type="file" accept="audio/*" className={inp} onChange={(e) => setAux(e.target.files?.[0] ?? null)} /></L>}
+
+          {s.op === 'meta' && (
+            <div className="space-y-3">
+              <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={s.strip} onChange={(e) => u('strip', e.target.checked)} className="accent-amber" />Remove all existing metadata first</label>
+              <div className="grid gap-3 sm:grid-cols-3">
+                {([['title', 'Title'], ['artist', 'Artist'], ['comment', 'Comment']] as const).map(([k, n]) => <L key={k} t={n}><input className={inp} maxLength={200} value={s[k]} onChange={(e) => u(k, e.target.value)} /></L>)}
+              </div>
+              <p className="text-xs text-fog">Streams are copied, not re-encoded, so this is fast and lossless.</p>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center gap-2">
             {presets.map((x) => (
               <span key={x.name} className="flex items-center rounded-md border border-line text-sm">
                 <button className="px-2 py-1 hover:text-amber" onClick={() => setS(x.s)}>{x.name}</button>
-                <button aria-label={`Delete preset ${x.name}`} className="px-2 text-fog hover:text-red-400" onClick={() => delPreset(x.name)}>×</button>
+                <button aria-label={`Delete preset ${x.name}`} className="px-2 text-fog hover:text-red-500" onClick={() => delPreset(x.name)}>×</button>
               </span>
             ))}
             <input className={inp + ' max-w-[10rem]'} value={pname} onChange={(e) => setPname(e.target.value)} placeholder="Preset name" />
@@ -226,7 +309,7 @@ export default function Studio() {
             </div>
           )}
 
-          {bad && <p className="text-sm text-red-400">{bad}</p>}
+          {bad && <p className="text-sm text-red-500">{bad}</p>}
           {cmd && <pre className="overflow-x-auto rounded-md bg-ink p-3 font-mono text-xs text-fog">{cmd}</pre>}
 
           <div className="flex flex-wrap gap-2">
@@ -245,7 +328,7 @@ export default function Studio() {
         </section>
       )}
 
-      {err && <p className="rounded-md border border-red-900 bg-red-950/40 p-3 text-sm text-red-300">{err}</p>}
+      {err && <p className="rounded-md border border-red-500/40 bg-red-500/10 p-3 text-sm text-red-500">{err}</p>}
 
       {jobs.length > 0 && (
         <section className={box + ' space-y-2'}>
@@ -258,9 +341,9 @@ export default function Studio() {
               <li key={j.id} className="space-y-2 py-2 text-sm">
                 <div className="flex items-center justify-between gap-3">
                   <span className="min-w-0 break-words">{j.file.name} <span className="text-fog">({size(j.file.size)})</span></span>
-                  <span className="flex shrink-0 items-center gap-3 text-fog">{LABEL[j.status]}{j.status !== 'running' && <button className="hover:text-red-400" onClick={() => rm(j)}>Remove</button>}</span>
+                  <span className="flex shrink-0 items-center gap-3 text-fog">{LABEL[j.status]}{j.status !== 'running' && <button className="hover:text-red-500" onClick={() => rm(j)}>Remove</button>}</span>
                 </div>
-                {j.err && <p className="text-red-300">{j.err}</p>}
+                {j.err && <p className="text-red-500">{j.err}</p>}
                 {j.out && (
                   <div className="space-y-2">
                     <p>{size(j.file.size)} before, {size(j.out.size)} after <span className="text-fog">({j.out.size < j.file.size ? `${Math.round((1 - j.out.size / j.file.size) * 100)}% smaller` : `${Math.round((j.out.size / j.file.size - 1) * 100)}% larger`}, measured)</span></p>
@@ -293,6 +376,8 @@ export default function Studio() {
           <p className="mt-2 text-xs text-fog">Kept only in this browser. File contents are never saved.</p>
         </section>
       )}
-    </main>
+        </main>
+      </div>
+    </div>
   );
 }

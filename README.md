@@ -13,3 +13,6 @@ Uses the single-thread core (@ffmpeg/core 0.12.6): slower than multithread, but 
 Phase 2: multi-file queue (processed one at a time, memory released after each job), local history,
 custom presets, keyboard shortcuts, optional image watermark (off unless enabled), and a CSP that limits
 the page to its own origin so media never leaves the device.
+
+Phase 3: tool sidebar (Convert, Extract audio, Thumbnail, GIF maker, Compress, Resize, Trim, Filters with a visual builder,
+Replace audio, Metadata, Custom args), light/dark theme. Not yet built: merge/concat, subtitles, image sequences, text watermark.

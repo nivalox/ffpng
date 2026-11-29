@@ -1,4 +1,6 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
-body { @apply bg-ink text-zinc-100 antialiased; font-family: ui-sans-serif, system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+:root { --ink: 243 244 246; --panel: 255 255 255; --line: 216 220 227; --fog: 96 104 118; --main: 24 27 33; --amber: 200 124 12; }
+.dark { --ink: 21 23 28; --panel: 28 31 38; --line: 46 51 61; --fog: 154 161 174; --main: 231 233 238; --amber: 232 163 61; }
+body { @apply bg-ink text-main antialiased; font-family: ui-sans-serif, system-ui, sans-serif; font-variant-numeric: tabular-nums; }
